@@ -3,18 +3,34 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  CheckCircle2,
   Download,
-  FilePlus2,
   Images,
   RotateCw,
   Save,
+  Scan,
   Sliders,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { Lang, SavedSignature, ScannedDocument, ScannedPage, VaultFolder } from '../types';
+import {
+  CropPoints,
+  FilterPreset,
+  Lang,
+  SavedSignature,
+  ScannedDocument,
+  ScannedPage,
+  VaultFolder,
+} from '../types';
 import { getT } from '../i18n';
-import { fileToDataUrl, generateSampleInvoiceDataUrl, renderProcessedPage } from '../utils/imageEngine';
+import {
+  defaultCrop,
+  detectDocumentEdgesFromDataUrl,
+  detectDocumentEdgesFromSource,
+  fileToDataUrl,
+  renderProcessedPage,
+} from '../utils/imageEngine';
 import { PageEditorModal } from './PageEditorModal';
 
 interface Props {
@@ -44,13 +60,19 @@ export const BatchScannerView: React.FC<Props> = ({
   const [folder, setFolder] = useState<Exclude<VaultFolder, 'all'>>(initialDoc?.folder || 'invoices');
   const [pages, setPages] = useState<ScannedPage[]>(initialDoc?.pages || []);
   const [editingPageId, setEditingPageId] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<FilterPreset>('magic');
+  const [autoCrop, setAutoCrop] = useState(true);
+  const [processing, setProcessing] = useState(false);
 
-  // Live Batch Camera state
+  // Live Batch Camera + Auto-Edge Overlay state
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [liveQuad, setLiveQuad] = useState<CropPoints>(defaultCrop());
+  const [flashPulse, setFlashPulse] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const stripEndRef = useRef<HTMLDivElement>(null);
 
   // Drag reorder
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -69,6 +91,19 @@ export const BatchScannerView: React.FC<Props> = ({
       stopCamera();
     };
   }, []);
+
+  // Periodic live edge detection overlay while camera is active
+  useEffect(() => {
+    if (!cameraOpen || !autoCrop) return;
+    const interval = setInterval(() => {
+      const video = videoRef.current;
+      if (video && video.videoWidth > 0 && video.readyState >= 2) {
+        const detected = detectDocumentEdgesFromSource(video);
+        setLiveQuad(detected);
+      }
+    }, 240);
+    return () => clearInterval(interval);
+  }, [cameraOpen, autoCrop]);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -98,36 +133,49 @@ export const BatchScannerView: React.FC<Props> = ({
     }
   };
 
-  const addDataUrlPage = async (rawDataUrl: string) => {
-    const rendered = await renderProcessedPage({
-      originalDataUrl: rawDataUrl,
-      rotation: 0,
-      filter: 'magic',
-      brightness: 0,
-      contrast: 0,
-    });
-    const newPage: ScannedPage = {
-      id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      originalDataUrl: rawDataUrl,
-      processedDataUrl: rendered.dataUrl,
-      rotation: 0,
-      filter: 'magic',
-      brightness: 0,
-      contrast: 0,
-      width: rendered.width,
-      height: rendered.height,
-    };
-    setPages((prev) => [...prev, newPage]);
+  const addDataUrlPage = async (rawDataUrl: string, detectedQuad?: CropPoints) => {
+    setProcessing(true);
+    try {
+      const cropToUse = autoCrop ? detectedQuad || (await detectDocumentEdgesFromDataUrl(rawDataUrl)) : undefined;
+      const rendered = await renderProcessedPage({
+        originalDataUrl: rawDataUrl,
+        rotation: 0,
+        filter: activeFilter,
+        brightness: 0,
+        contrast: 0,
+        crop: cropToUse,
+      });
+      const newPage: ScannedPage = {
+        id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        originalDataUrl: rawDataUrl,
+        processedDataUrl: rendered.dataUrl,
+        rotation: 0,
+        filter: activeFilter,
+        brightness: 0,
+        contrast: 0,
+        crop: cropToUse,
+        width: rendered.width,
+        height: rendered.height,
+      };
+      setPages((prev) => [...prev, newPage]);
+      setTimeout(() => stripEndRef.current?.scrollIntoView({ behavior: 'smooth', inline: 'end', block: 'nearest' }), 50);
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const captureFromCamera = async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
+    setFlashPulse(true);
+    setTimeout(() => setFlashPulse(false), 180);
+
     const c = document.createElement('canvas');
     c.width = video.videoWidth;
     c.height = video.videoHeight;
     c.getContext('2d')!.drawImage(video, 0, 0);
-    await addDataUrlPage(c.toDataURL('image/jpeg', 0.92));
+    const detected = autoCrop ? detectDocumentEdgesFromSource(c) : undefined;
+    await addDataUrlPage(c.toDataURL('image/jpeg', 0.92), detected);
   };
 
   const handleGalleryImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -139,9 +187,21 @@ export const BatchScannerView: React.FC<Props> = ({
     e.target.value = '';
   };
 
-  const handleAddSamplePage = async () => {
-    const sampleUrl = generateSampleInvoiceDataUrl(pages.length + 1);
-    await addDataUrlPage(sampleUrl);
+  const applyFilterToAll = async (preset: FilterPreset) => {
+    setActiveFilter(preset);
+    if (pages.length === 0) return;
+    setProcessing(true);
+    try {
+      const updated = await Promise.all(
+        pages.map(async (p) => {
+          const r = await renderProcessedPage({ ...p, filter: preset });
+          return { ...p, filter: preset, processedDataUrl: r.dataUrl, width: r.width, height: r.height };
+        })
+      );
+      setPages(updated);
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const rotatePage = async (id: string) => {
@@ -191,27 +251,46 @@ export const BatchScannerView: React.FC<Props> = ({
 
   const editingPage = pages.find((p) => p.id === editingPageId) || null;
 
+  const quickFilters: { id: FilterPreset; label: string }[] = [
+    { id: 'magic', label: t.filterMagic },
+    { id: 'receipt', label: t.filterReceipt },
+    { id: 'bw', label: t.filterBw },
+    { id: 'original', label: t.filterOriginal },
+  ];
+
   return (
-    <div className="space-y-5">
-      {/* Header & Action Bar */}
-      <div className="bg-[#1E293B] dark:bg-[#1E293B] rounded-2xl border border-slate-700/80 p-4 sm:p-5 space-y-4">
+    <div className="space-y-4">
+      {/* Header & Smart Capture Controls */}
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-extrabold text-white">{t.batchScannerTitle}</h1>
-            <p className="text-xs sm:text-sm text-slate-400 mt-0.5">{t.batchScannerDesc}</p>
+            <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] dark:text-white flex items-center gap-2">
+              <Scan className="w-6 h-6 text-[#2563EB]" />
+              {t.batchScannerTitle}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t.batchScannerDesc}</p>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-400 font-bold text-sm">
+          <div className="flex items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-[#2563EB] dark:text-sky-300 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoCrop}
+                onChange={(e) => setAutoCrop(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#2563EB]"
+              />
+              {t.autoCropToggle}
+            </label>
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[#10B981] font-extrabold text-xs">
               {pages.length} {t.pagesCount}
             </span>
           </div>
         </div>
 
-        {/* Capture Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        {/* Primary Capture Buttons (2 clean production buttons — no demo button) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             onClick={cameraOpen ? stopCamera : startCamera}
-            className="py-3 px-4 rounded-xl bg-[#0EA5E9] hover:bg-sky-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="py-3.5 px-5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
           >
             {cameraOpen ? <X className="w-5 h-5" /> : <Camera className="w-5 h-5" />}
             {cameraOpen ? t.closeCamera : t.openCamera}
@@ -219,9 +298,9 @@ export const BatchScannerView: React.FC<Props> = ({
 
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="py-3.5 px-5 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0284C7] dark:text-sky-300 border border-sky-200 dark:border-slate-600 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
-            <Images className="w-5 h-5 text-sky-400" />
+            <Images className="w-5 h-5" />
             {t.importGallery}
           </button>
           <input
@@ -232,52 +311,104 @@ export const BatchScannerView: React.FC<Props> = ({
             onChange={handleGalleryImport}
             className="hidden"
           />
-
-          <button
-            onClick={handleAddSamplePage}
-            className="py-3 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <FilePlus2 className="w-5 h-5" />
-            {t.addSampleDemo}
-          </button>
         </div>
 
+        {/* One-Click Magic Clarifier Filter Strip */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <Sparkles className="w-4 h-4 text-[#0EA5E9] shrink-0" />
+          {quickFilters.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => applyFilterToAll(f.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-colors cursor-pointer ${
+                activeFilter === f.id
+                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                  : 'bg-[#F8FAFC] dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-[#E2E8F0] dark:border-slate-700 hover:border-blue-300'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {processing && (
+          <div className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-[#2563EB] dark:text-sky-300 text-xs font-bold flex items-center gap-2">
+            <Sparkles className="w-4 h-4 animate-spin" />
+            {t.processingPage}
+          </div>
+        )}
+
         {cameraError && (
-          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-semibold">
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-200 text-xs font-semibold">
             {cameraError}
           </div>
         )}
 
-        {/* Live Continuous Batch Camera Panel */}
+        {/* Live Continuous Auto-Batch Camera with Real-Time Edge Detection Frame & Numbered Thumbnail Strip */}
         {cameraOpen && (
-          <div className="relative rounded-2xl overflow-hidden bg-black border-2 border-sky-500">
-            <video ref={videoRef} playsInline muted className="w-full max-h-[52vh] object-cover" />
-            <div className="absolute top-3 left-3 right-3 flex items-center justify-between">
-              <span className="px-3 py-1 rounded-full bg-slate-900/90 text-sky-400 text-xs font-bold border border-sky-500/40">
-                {t.capturedPages}: {pages.length}
-              </span>
-              <button
-                onClick={stopCamera}
-                className="p-2 rounded-full bg-slate-900/90 text-white cursor-pointer"
-                aria-label="Close Camera"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-3 bg-slate-950 flex items-center justify-between gap-3">
-              <div className="flex gap-1.5 overflow-x-auto max-w-[60%]">
-                {pages.slice(-5).map((p, idx) => (
-                  <img
-                    key={p.id}
-                    src={p.processedDataUrl}
-                    alt={`Thumb ${idx}`}
-                    className="w-10 h-12 object-cover rounded border border-sky-500/60 shrink-0"
+          <div className="relative rounded-2xl overflow-hidden bg-slate-950 border-2 border-[#2563EB] shadow-md">
+            <div className="relative">
+              <video ref={videoRef} playsInline muted className="w-full max-h-[54vh] object-cover block" />
+              {flashPulse && <div className="absolute inset-0 bg-white/70 pointer-events-none" />}
+
+              {/* Live Auto Edge Detection SVG Overlay */}
+              {autoCrop && (
+                <svg
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                >
+                  <polygon
+                    points={`${liveQuad.tl.x * 100},${liveQuad.tl.y * 100} ${liveQuad.tr.x * 100},${liveQuad.tr.y * 100} ${liveQuad.br.x * 100},${liveQuad.br.y * 100} ${liveQuad.bl.x * 100},${liveQuad.bl.y * 100}`}
+                    fill="rgba(14, 165, 233, 0.14)"
+                    stroke="#0EA5E9"
+                    strokeWidth="0.9"
                   />
-                ))}
+                  {[liveQuad.tl, liveQuad.tr, liveQuad.br, liveQuad.bl].map((pt, idx) => (
+                    <circle key={idx} cx={pt.x * 100} cy={pt.y * 100} r="1.8" fill="#10B981" stroke="#FFFFFF" strokeWidth="0.5" />
+                  ))}
+                </svg>
+              )}
+
+              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+                <span className="px-3 py-1 rounded-full bg-slate-900/85 text-emerald-400 text-xs font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {autoCrop ? t.autoEdgeActive : `${t.capturedPages}: ${pages.length}`}
+                </span>
+                <button
+                  onClick={stopCamera}
+                  className="p-2 rounded-full bg-slate-900/85 text-white cursor-pointer"
+                  aria-label="Close Camera"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+            </div>
+
+            {/* Seamless Auto-Batch Bottom Strip: Numbered Thumbnails + Instant Shutter */}
+            <div className="p-3 bg-slate-900 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 overflow-x-auto flex-1 py-0.5">
+                {pages.map((p, idx) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setEditingPageId(p.id)}
+                    className="relative w-11 h-14 rounded-lg overflow-hidden border-2 border-[#0EA5E9] shrink-0 bg-white cursor-pointer"
+                    title={`${t.editPage} #${idx + 1}`}
+                  >
+                    <img src={p.processedDataUrl} alt={`Page ${idx + 1}`} className="w-full h-full object-cover" />
+                    <span className="absolute bottom-0 inset-x-0 bg-[#2563EB] text-white text-[10px] font-extrabold text-center leading-tight">
+                      {idx + 1}
+                    </span>
+                  </button>
+                ))}
+                <div ref={stripEndRef} />
+              </div>
+
               <button
                 onClick={captureFromCamera}
-                className="px-5 py-2.5 rounded-full bg-[#0EA5E9] hover:bg-sky-400 text-slate-950 font-extrabold text-sm flex items-center gap-2 cursor-pointer shrink-0"
+                disabled={processing}
+                className="px-5 py-3 rounded-full bg-[#10B981] hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-sm flex items-center gap-2 cursor-pointer shrink-0 shadow-sm"
               >
                 <Camera className="w-5 h-5" />
                 {t.capturePage}
@@ -287,23 +418,23 @@ export const BatchScannerView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Document Metadata & Export Actions */}
-      <div className="bg-[#1E293B] rounded-2xl border border-slate-700/80 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+      {/* Document Metadata & Save/Export Bar */}
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
         <div className="md:col-span-5">
-          <label className="block text-xs font-semibold text-slate-400 mb-1">{t.docTitleLabel}</label>
+          <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">{t.docTitleLabel}</label>
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full px-3 py-2.5 rounded-xl bg-[#0F172A] border border-slate-700 text-slate-100 text-sm focus:outline-none focus:border-sky-400"
+            className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 text-[#0F172A] dark:text-slate-100 text-sm font-semibold focus:outline-none focus:border-[#2563EB]"
           />
         </div>
         <div className="md:col-span-3">
-          <label className="block text-xs font-semibold text-slate-400 mb-1">{t.docFolderLabel}</label>
+          <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">{t.docFolderLabel}</label>
           <select
             value={folder}
             onChange={(e) => setFolder(e.target.value as Exclude<VaultFolder, 'all'>)}
-            className="w-full px-3 py-2.5 rounded-xl bg-[#0F172A] border border-slate-700 text-slate-100 text-sm"
+            className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 text-[#0F172A] dark:text-slate-100 text-sm font-semibold"
           >
             <option value="invoices">{t.folderInvoices}</option>
             <option value="ids">{t.folderIds}</option>
@@ -315,7 +446,7 @@ export const BatchScannerView: React.FC<Props> = ({
           <button
             onClick={handleSave}
             disabled={pages.length === 0}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-40 text-[#2563EB] dark:text-white border border-blue-200 dark:border-slate-600 font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Save className="w-4 h-4" />
             {t.saveToVault}
@@ -323,7 +454,7 @@ export const BatchScannerView: React.FC<Props> = ({
           <button
             onClick={handleExport}
             disabled={pages.length === 0}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-40 text-white font-extrabold text-sm flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Download className="w-4 h-4" />
             {t.exportCenter}
@@ -331,10 +462,41 @@ export const BatchScannerView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Pages Grid with Drag & Drop Reorder */}
+      {/* Numbered Pages Grid + Drag & Drop Reorder */}
       {pages.length > 0 && (
-        <div className="space-y-2">
-          <p className="text-xs text-slate-400">{t.dragReorderHint}</p>
+        <div className="space-y-3">
+          {/* Quick Numbered Thumbnail Strip (1, 2, 3...) */}
+          <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-bold">{t.dragReorderHint}</span>
+              <span className="font-extrabold text-[#2563EB]">
+                {pages.length} {t.pagesCount}
+              </span>
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {pages.map((p, index) => (
+                <div
+                  key={`strip-${p.id}`}
+                  draggable
+                  onDragStart={() => setDragIndex(index)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragIndex !== null) movePage(dragIndex, index);
+                    setDragIndex(null);
+                  }}
+                  onClick={() => setEditingPageId(p.id)}
+                  className="relative w-14 h-20 rounded-xl overflow-hidden border-2 border-[#E2E8F0] hover:border-[#2563EB] bg-[#F8FAFC] shrink-0 cursor-pointer transition-colors"
+                >
+                  <img src={p.processedDataUrl} alt={`Thumb ${index + 1}`} className="w-full h-full object-cover" />
+                  <span className="absolute top-1 start-1 w-5 h-5 rounded-md bg-[#2563EB] text-white text-[10px] font-extrabold flex items-center justify-center shadow-sm">
+                    {index + 1}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Full Page Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {pages.map((p, index) => (
               <div
@@ -346,22 +508,25 @@ export const BatchScannerView: React.FC<Props> = ({
                   if (dragIndex !== null) movePage(dragIndex, index);
                   setDragIndex(null);
                 }}
-                className="bg-[#1E293B] rounded-2xl border border-slate-700 overflow-hidden flex flex-col"
+                className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm overflow-hidden flex flex-col"
               >
-                <div className="relative bg-slate-900 aspect-[3/4] flex items-center justify-center p-2">
+                <div
+                  onClick={() => setEditingPageId(p.id)}
+                  className="relative bg-[#F1F5F9] dark:bg-slate-900 aspect-[3/4] flex items-center justify-center p-2 cursor-pointer"
+                >
                   <img
                     src={p.processedDataUrl}
                     alt={`Page ${index + 1}`}
-                    className="max-h-full max-w-full object-contain rounded"
+                    className="max-h-full max-w-full object-contain rounded shadow-xs bg-white"
                   />
-                  <span className="absolute top-2 start-2 px-2 py-0.5 rounded-lg bg-slate-950/90 text-sky-400 text-xs font-extrabold border border-slate-700">
-                    #{index + 1}
+                  <span className="absolute top-2 start-2 px-2 py-0.5 rounded-lg bg-[#2563EB] text-white text-xs font-extrabold shadow-xs">
+                    {index + 1}
                   </span>
                 </div>
                 <div className="p-2.5 space-y-2">
                   <button
                     onClick={() => setEditingPageId(p.id)}
-                    className="w-full py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 text-[#2563EB] dark:text-sky-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Sliders className="w-3.5 h-3.5" />
                     {t.editPage}
@@ -370,7 +535,7 @@ export const BatchScannerView: React.FC<Props> = ({
                     <button
                       onClick={() => movePage(index, index - 1)}
                       disabled={index === 0}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200 cursor-pointer"
+                      className="p-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-[#E2E8F0] dark:border-slate-700 cursor-pointer"
                       aria-label="Move Prev"
                     >
                       {lang === 'ar' ? <ArrowRight className="w-3.5 h-3.5" /> : <ArrowLeft className="w-3.5 h-3.5" />}
@@ -378,21 +543,21 @@ export const BatchScannerView: React.FC<Props> = ({
                     <button
                       onClick={() => movePage(index, index + 1)}
                       disabled={index === pages.length - 1}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200 cursor-pointer"
+                      className="p-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-[#E2E8F0] dark:border-slate-700 cursor-pointer"
                       aria-label="Move Next"
                     >
                       {lang === 'ar' ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
                     </button>
                     <button
                       onClick={() => rotatePage(p.id)}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                      className="p-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-[#E2E8F0] dark:border-slate-700 cursor-pointer"
                       title={t.rotate}
                     >
                       <RotateCw className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => setPages((prev) => prev.filter((item) => item.id !== p.id))}
-                      className="p-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 cursor-pointer"
+                      className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-600 dark:text-rose-400 cursor-pointer"
                       title={t.delete}
                     >
                       <Trash2 className="w-3.5 h-3.5" />

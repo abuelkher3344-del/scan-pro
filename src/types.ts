@@ -1,11 +1,11 @@
 export type Lang = 'ar' | 'en';
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'light' | 'dark';
 
 export type NavTab = 'vault' | 'scanner' | 'id-mode' | 'cv' | 'settings';
 
 export type VaultFolder = 'all' | 'ids' | 'invoices' | 'contracts' | 'cvs';
 
-export type FilterPreset = 'original' | 'magic' | 'bw' | 'high-contrast';
+export type FilterPreset = 'magic' | 'receipt' | 'bw' | 'original' | 'high-contrast';
 
 export interface CropPoints {
   tl: { x: number; y: number }; // normalized 0..1
@@ -20,7 +20,8 @@ export interface WatermarkConfig {
   color: string;
   opacity: number; // 0.05..0.8
   size: number; // 18..64
-  angle: number; // -45 default
+  angle: number; // -35 default
+  style?: 'tiled' | 'stamp'; // tiled diagonal or bold official stamp box
 }
 
 export interface PlacedSignature {
@@ -66,48 +67,65 @@ export interface SavedSignature {
 export type PdfPageSize = 'a4' | 'letter' | 'auto';
 export type CompressionLevel = 'high' | 'medium' | 'small';
 
-export type CvTemplateId = 'classic' | 'modern' | 'creative';
+export type CvLangMode = 'ar' | 'en' | 'bilingual';
+export type CvTemplateId = 'executive' | 'modern' | 'creative' | 'academic' | 'classic';
+export type CvPhotoShape = 'circle' | 'rounded';
 
 export interface CvExperience {
   id: string;
   role: string;
+  roleEn?: string;
   company: string;
+  companyEn?: string;
   period: string;
   description: string;
+  descriptionEn?: string;
 }
 
 export interface CvEducation {
   id: string;
   degree: string;
+  degreeEn?: string;
   school: string;
+  schoolEn?: string;
   year: string;
 }
 
 export interface CvDraft {
   id: string;
   title: string;
-  lang: Lang;
+  lang: CvLangMode;
   template: CvTemplateId;
   accentColor: string;
   updatedAt: number;
   photoDataUrl?: string;
+  photoShape?: CvPhotoShape;
+  photoZoom?: number; // 1.0 .. 2.2
   fullName: string;
+  fullNameEn?: string;
   jobTitle: string;
+  jobTitleEn?: string;
   email: string;
   phone: string;
   location: string;
+  locationEn?: string;
   website: string;
   summary: string;
+  summaryEn?: string;
   experiences: CvExperience[];
   education: CvEducation[];
   skills: string[];
+  skillsEn?: string[];
   languages: string[];
+  languagesEn?: string[];
   courses: string[];
+  coursesEn?: string[];
 }
 
 export interface AppSettings {
   lang: Lang;
   theme: ThemeMode;
+  themeVersion?: number;
   pinEnabled: boolean;
   pinScope: 'app' | 'ids';
   pinCode: string; // stored locally in IndexedDB

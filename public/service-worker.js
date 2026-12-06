@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scanpro-cache-v1';
+const CACHE_NAME = 'scanpro-cache-v2';
 const PRECACHE_URLS = [
   './',
   './index.html',

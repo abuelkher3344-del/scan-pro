@@ -10,6 +10,15 @@ const STORES = {
   meta: 'settings',
 } as const;
 
+const DEFAULT_SETTINGS: AppSettings = {
+  lang: 'ar',
+  theme: 'light',
+  themeVersion: 2,
+  pinEnabled: false,
+  pinScope: 'ids',
+  pinCode: '',
+};
+
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -104,28 +113,22 @@ export const dbStorage = {
       const req = tx.objectStore(STORES.meta).get('app_settings');
       req.onsuccess = () => {
         if (req.result?.value) {
-          resolve(req.result.value as AppSettings);
+          const saved = req.result.value as AppSettings;
+          // Upgrade v1 users to v2 Vibrant Light Mode default once
+          if (!saved.themeVersion || saved.themeVersion < 2) {
+            const migrated: AppSettings = { ...DEFAULT_SETTINGS, ...saved, theme: 'light', themeVersion: 2 };
+            resolve(migrated);
+          } else {
+            resolve(saved);
+          }
         } else {
-          resolve({
-            lang: 'ar',
-            theme: 'dark',
-            pinEnabled: false,
-            pinScope: 'ids',
-            pinCode: '',
-          });
+          resolve({ ...DEFAULT_SETTINGS });
         }
       };
-      req.onerror = () =>
-        resolve({
-          lang: 'ar',
-          theme: 'dark',
-          pinEnabled: false,
-          pinScope: 'ids',
-          pinCode: '',
-        });
+      req.onerror = () => resolve({ ...DEFAULT_SETTINGS });
     });
   },
   async saveSettings(settings: AppSettings): Promise<void> {
-    await putItem(STORES.meta, { key: 'app_settings', value: settings });
+    await putItem(STORES.meta, { key: 'app_settings', value: { ...settings, themeVersion: 2 } });
   },
 };

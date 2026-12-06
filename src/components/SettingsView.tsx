@@ -28,47 +28,55 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
-      <div className="bg-[#1E293B] rounded-2xl border border-slate-700 p-5 space-y-4">
-        <h1 className="text-xl font-extrabold text-white">{t.settingsTitle}</h1>
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-5 space-y-4">
+        <h1 className="text-xl font-extrabold text-[#0F172A] dark:text-white">{t.settingsTitle}</h1>
 
-        {/* Theme & Language */}
+        {/* Theme (Optional Dark Mode in Settings Only) & Language */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="p-4 rounded-xl bg-[#0F172A] border border-slate-700 space-y-2">
-            <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
-              {draft.theme === 'dark' ? <Moon className="w-4 h-4 text-sky-400" /> : <Sun className="w-4 h-4 text-amber-400" />}
+          <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 space-y-2.5">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+              {draft.theme === 'light' ? (
+                <Sun className="w-4 h-4 text-amber-500" />
+              ) : (
+                <Moon className="w-4 h-4 text-sky-400" />
+              )}
               {t.appearance}
             </span>
             <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  const next = { ...draft, theme: 'dark' as const };
-                  setDraft(next);
-                  onSave(next);
-                }}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                  draft.theme === 'dark' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {t.darkMode}
-              </button>
               <button
                 onClick={() => {
                   const next = { ...draft, theme: 'light' as const };
                   setDraft(next);
                   onSave(next);
                 }}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                  draft.theme === 'light' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  draft.theme === 'light'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700'
                 }`}
               >
                 {t.lightMode}
               </button>
+              <button
+                onClick={() => {
+                  const next = { ...draft, theme: 'dark' as const };
+                  setDraft(next);
+                  onSave(next);
+                }}
+                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  draft.theme === 'dark'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700'
+                }`}
+              >
+                {t.darkMode}
+              </button>
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#0F172A] border border-slate-700 space-y-2">
-            <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
-              <Globe className="w-4 h-4 text-sky-400" />
+          <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 space-y-2.5">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+              <Globe className="w-4 h-4 text-[#2563EB]" />
               {t.language}
             </span>
             <div className="flex gap-2">
@@ -78,8 +86,10 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
                   setDraft(next);
                   onSave(next);
                 }}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                  draft.lang === 'ar' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  draft.lang === 'ar'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700'
                 }`}
               >
                 العربية (RTL)
@@ -90,8 +100,10 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
                   setDraft(next);
                   onSave(next);
                 }}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                  draft.lang === 'en' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  draft.lang === 'en'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700'
                 }`}
               >
                 English (LTR)
@@ -102,17 +114,17 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
       </div>
 
       {/* PIN Lock Protection */}
-      <div className="bg-[#1E293B] rounded-2xl border border-slate-700 p-5 space-y-4">
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-bold text-base text-white flex items-center gap-2">
-            <Lock className="w-5 h-5 text-sky-400" />
+          <h2 className="font-extrabold text-base text-[#0F172A] dark:text-white flex items-center gap-2">
+            <Lock className="w-5 h-5 text-[#2563EB]" />
             {t.securityTitle}
           </h2>
           <input
             type="checkbox"
             checked={draft.pinEnabled}
             onChange={(e) => setDraft({ ...draft, pinEnabled: e.target.checked })}
-            className="w-5 h-5 accent-sky-500 cursor-pointer"
+            className="w-5 h-5 accent-[#2563EB] cursor-pointer"
           />
         </div>
 
@@ -121,8 +133,8 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
             onClick={() => setDraft({ ...draft, pinScope: 'ids' })}
             className={`p-3 rounded-xl border text-xs font-bold cursor-pointer ${
               draft.pinScope === 'ids'
-                ? 'bg-sky-500/20 border-sky-400 text-sky-300'
-                : 'bg-[#0F172A] border-slate-700 text-slate-300'
+                ? 'bg-blue-50 dark:bg-sky-500/20 border-[#2563EB] text-[#2563EB] dark:text-sky-300'
+                : 'bg-[#F8FAFC] dark:bg-[#0F172A] border-[#E2E8F0] dark:border-slate-700 text-slate-600 dark:text-slate-300'
             }`}
           >
             {t.pinScopeIds}
@@ -131,8 +143,8 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
             onClick={() => setDraft({ ...draft, pinScope: 'app' })}
             className={`p-3 rounded-xl border text-xs font-bold cursor-pointer ${
               draft.pinScope === 'app'
-                ? 'bg-sky-500/20 border-sky-400 text-sky-300'
-                : 'bg-[#0F172A] border-slate-700 text-slate-300'
+                ? 'bg-blue-50 dark:bg-sky-500/20 border-[#2563EB] text-[#2563EB] dark:text-sky-300'
+                : 'bg-[#F8FAFC] dark:bg-[#0F172A] border-[#E2E8F0] dark:border-slate-700 text-slate-600 dark:text-slate-300'
             }`}
           >
             {t.pinScopeApp}
@@ -140,7 +152,7 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-400 mb-1">{t.setPinLabel}</label>
+          <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">{t.setPinLabel}</label>
           <input
             type="password"
             inputMode="numeric"
@@ -148,30 +160,30 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave }) => {
             value={draft.pinCode}
             onChange={(e) => setDraft({ ...draft, pinCode: e.target.value.replace(/\D/g, '') })}
             placeholder="1234"
-            className="w-full px-3 py-2.5 rounded-xl bg-[#0F172A] border border-slate-700 text-white font-mono tracking-widest"
+            className="w-full px-3 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 text-[#0F172A] dark:text-white font-mono tracking-widest focus:outline-none focus:border-[#2563EB]"
           />
         </div>
 
         <button
           onClick={handleSave}
-          className="w-full py-3 rounded-xl bg-[#0EA5E9] hover:bg-sky-400 text-slate-950 font-extrabold text-sm cursor-pointer"
+          className="w-full py-3 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-extrabold text-sm cursor-pointer shadow-xs"
         >
           {savedMsg ? t.savedToast : t.saveSettings}
         </button>
       </div>
 
       {/* Offline Privacy Guarantee */}
-      <div className="bg-[#1E293B] rounded-2xl border border-emerald-500/30 p-5 space-y-2">
-        <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+      <div className="bg-emerald-50/70 dark:bg-[#1E293B] rounded-2xl border border-emerald-200 dark:border-emerald-500/30 p-5 space-y-2">
+        <div className="flex items-center gap-2 text-[#059669] dark:text-emerald-400 font-extrabold text-sm">
           <ShieldCheck className="w-5 h-5" />
           <span>{t.offlineBadge}</span>
         </div>
-        <p className="text-xs text-slate-300 leading-relaxed">{t.privacyGuarantee}</p>
+        <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{t.privacyGuarantee}</p>
         <a
           href="./privacy.html"
           target="_blank"
           rel="noreferrer"
-          className="inline-block text-xs font-bold text-sky-400 hover:underline pt-1"
+          className="inline-block text-xs font-extrabold text-[#2563EB] dark:text-sky-400 hover:underline pt-1"
         >
           {t.privacyLink} →
         </a>
