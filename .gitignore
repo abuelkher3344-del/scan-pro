@@ -7,3 +7,5 @@ dist/
 signing-info.txt
 .env
 .DS_Store
+
+*.tsbuildinfo
