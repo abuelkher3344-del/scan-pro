@@ -1,0 +1,12 @@
+﻿لينك الموبايل: https://abuelkher3344-del.github.io/scan-pro/ (جاهز + حزمة Google Play الموقّعة app-release-bundle.aab و app-release-signed.apk)
+لينك الكمبيوتر: https://abuelkher3344-del.github.io/scan-pro/
+لينك التجربة: https://abuelkher3344-del.github.io/scan-pro/ (الرابط المباشر الموحّد v2.1.0)
+
+================================================================================
+بيانات إضافية — ماسح الملفات برو (ScanPro v2.1.0)
+================================================================================
+- مستودع GitHub: https://github.com/abuelkher3344-del/scan-pro
+- سياسة الخصوصية: https://abuelkher3344-del.github.io/scan-pro/privacy.html
+- ملف Digital Asset Links: https://abuelkher3344-del.github.io/scan-pro/.well-known/assetlinks.json
+- معرف الحزمة (Package ID): io.github.abuelkher3344_del.scanpro
+- ملف AAB الجاهز لـ Google Play: النشر النهائي والـ AAB\Google Play\app-release-bundle.aab
