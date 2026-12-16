@@ -34,7 +34,14 @@ export const PdfMergeModal: React.FC<Props> = ({ lang, documents, onSaveMergedDo
     if (combinedPages.length === 0) return;
     setBusy(true);
     try {
-      const blob = await generateDocumentPdfBlob(combinedPages, 'a4', 'medium');
+      const blob = await generateDocumentPdfBlob(combinedPages, {
+        pageSize: 'a4',
+        compression: 'medium',
+        marginPreset: 'standard',
+        showPageNumbers: true,
+        autoOrientation: true,
+        cleanBorder: true,
+      });
       const safeName = mergedTitle.replace(/[^\w\u0600-\u06FF-]+/g, '_') || 'ScanPro_Merged';
       triggerDownload(blob, `${safeName}.pdf`);
       onClose();

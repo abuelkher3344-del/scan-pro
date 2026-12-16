@@ -52,6 +52,7 @@ export const VaultView: React.FC<Props> = ({
     { id: 'all', label: t.folderAll },
     { id: 'ids', label: t.folderIds, locked: settings.pinEnabled && settings.pinScope === 'ids' && !idsUnlocked },
     { id: 'invoices', label: t.folderInvoices },
+    { id: 'books', label: t.folderBooks },
     { id: 'contracts', label: t.folderContracts },
     { id: 'cvs', label: t.folderCvs },
   ];

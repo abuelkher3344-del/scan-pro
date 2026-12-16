@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import { CvDraft } from '../types';
 import { loadImage } from './imageEngine';
 import { triggerDownload } from './pdfExporter';
@@ -564,6 +563,7 @@ export async function exportCvToA4Pdf(cv: CvDraft): Promise<void> {
     }
   }
 
+  const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

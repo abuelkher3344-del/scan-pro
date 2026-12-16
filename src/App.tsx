@@ -271,6 +271,9 @@ export default function App() {
             {tab === 'id-mode' && (
               <IdPassportView
                 lang={settings.lang}
+                savedSignatures={signatures}
+                onSaveSignature={handleSaveSignature}
+                onDeleteSignature={handleDeleteSignature}
                 onSaveDocument={handleSaveDocument}
                 onOpenExport={(doc) => setExportDoc(doc)}
               />

@@ -4,6 +4,7 @@ import {
   Copy,
   Crop,
   Eraser,
+  Eye,
   FileText,
   PenTool,
   RotateCcw,
@@ -23,11 +24,20 @@ import {
   WatermarkConfig,
 } from '../types';
 import { getT } from '../i18n';
-import { defaultCrop, detectDocumentEdgesFromDataUrl, renderProcessedPage } from '../utils/imageEngine';
+import {
+  defaultCrop,
+  detectDocumentEdgesFromDataUrl,
+  fullFrameCrop,
+  renderProcessedPage,
+  renderRotatedBaseDataUrl,
+} from '../utils/imageEngine';
+
+export type EditorTab = 'crop' | 'filter' | 'watermark' | 'signature' | 'ocr';
 
 interface Props {
   page: ScannedPage;
   lang: Lang;
+  initialTab?: EditorTab;
   savedSignatures: SavedSignature[];
   onSaveSignature: (sig: SavedSignature) => void;
   onDeleteSignature: (id: string) => void;
@@ -35,11 +45,14 @@ interface Props {
   onClose: () => void;
 }
 
-type EditorTab = 'crop' | 'filter' | 'watermark' | 'signature' | 'ocr';
+function lerpPt(a: { x: number; y: number }, b: { x: number; y: number }, t: number) {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
 
 export const PageEditorModal: React.FC<Props> = ({
   page,
   lang,
+  initialTab = 'filter',
   savedSignatures,
   onSaveSignature,
   onDeleteSignature,
@@ -47,10 +60,11 @@ export const PageEditorModal: React.FC<Props> = ({
   onClose,
 }) => {
   const t = getT(lang);
-  const [tab, setTab] = useState<EditorTab>('filter');
+  const [tab, setTab] = useState<EditorTab>(initialTab);
   const [filter, setFilter] = useState<FilterPreset>(page.filter === 'high-contrast' ? 'receipt' : page.filter);
   const [brightness, setBrightness] = useState(page.brightness);
   const [contrast, setContrast] = useState(page.contrast);
+  const [sharpness, setSharpness] = useState(page.sharpness ?? 15);
   const [crop, setCrop] = useState<CropPoints>(page.crop || defaultCrop());
   const [cropApplied, setCropApplied] = useState<CropPoints | undefined>(page.crop);
   const [watermark, setWatermark] = useState<WatermarkConfig>(
@@ -66,7 +80,9 @@ export const PageEditorModal: React.FC<Props> = ({
   );
   const [signature, setSignature] = useState(page.signature);
   const [previewUrl, setPreviewUrl] = useState(page.processedDataUrl);
+  const [rotatedBaseUrl, setRotatedBaseUrl] = useState(page.originalDataUrl);
   const [rendering, setRendering] = useState(false);
+  const [compareOriginal, setCompareOriginal] = useState(false);
 
   // OCR state
   const [ocrLang, setOcrLang] = useState<'ara+eng' | 'ara' | 'eng'>('ara+eng');
@@ -85,19 +101,33 @@ export const PageEditorModal: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
+    renderRotatedBaseDataUrl(page.originalDataUrl, page.rotation, 1200).then((url) => {
+      if (active) setRotatedBaseUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [page.originalDataUrl, page.rotation]);
+
+  useEffect(() => {
+    let active = true;
     setRendering(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await renderProcessedPage({
-          originalDataUrl: page.originalDataUrl,
-          rotation: page.rotation,
-          filter,
-          brightness,
-          contrast,
-          crop: cropApplied,
-          watermark,
-          signature,
-        });
+        const res = await renderProcessedPage(
+          {
+            originalDataUrl: page.originalDataUrl,
+            rotation: page.rotation,
+            filter,
+            brightness,
+            contrast,
+            sharpness,
+            crop: cropApplied,
+            watermark,
+            signature,
+          },
+          960
+        );
         if (active) setPreviewUrl(res.dataUrl);
       } finally {
         if (active) setRendering(false);
@@ -107,7 +137,7 @@ export const PageEditorModal: React.FC<Props> = ({
       active = false;
       clearTimeout(timer);
     };
-  }, [page.originalDataUrl, page.rotation, filter, brightness, contrast, cropApplied, watermark, signature]);
+  }, [page.originalDataUrl, page.rotation, filter, brightness, contrast, sharpness, cropApplied, watermark, signature]);
 
   const handlePointerMoveCrop = (e: React.PointerEvent) => {
     if (!draggingCorner || !cropBoxRef.current) return;
@@ -118,9 +148,26 @@ export const PageEditorModal: React.FC<Props> = ({
   };
 
   const handleAutoDetectEdges = async () => {
-    const detected = await detectDocumentEdgesFromDataUrl(page.originalDataUrl);
+    const detected = await detectDocumentEdgesFromDataUrl(rotatedBaseUrl);
     setCrop(detected);
     setCropApplied(detected);
+  };
+
+  const handleTrim5Percent = () => {
+    const trimmed: CropPoints = {
+      tl: { x: 0.05, y: 0.05 },
+      tr: { x: 0.95, y: 0.05 },
+      br: { x: 0.95, y: 0.95 },
+      bl: { x: 0.05, y: 0.95 },
+    };
+    setCrop(trimmed);
+    setCropApplied(trimmed);
+  };
+
+  const handleFullFrame = () => {
+    const full = fullFrameCrop();
+    setCrop(full);
+    setCropApplied(full);
   };
 
   // Signature Pad drawing
@@ -224,29 +271,39 @@ export const PageEditorModal: React.FC<Props> = ({
   };
 
   const handleFinalSave = async () => {
-    const res = await renderProcessedPage({
-      originalDataUrl: page.originalDataUrl,
-      rotation: page.rotation,
-      filter,
-      brightness,
-      contrast,
-      crop: cropApplied,
-      watermark,
-      signature,
-    });
-    onSavePage({
-      ...page,
-      filter,
-      brightness,
-      contrast,
-      crop: cropApplied,
-      watermark,
-      signature,
-      ocrText,
-      processedDataUrl: res.dataUrl,
-      width: res.width,
-      height: res.height,
-    });
+    setRendering(true);
+    try {
+      const res = await renderProcessedPage(
+        {
+          originalDataUrl: page.originalDataUrl,
+          rotation: page.rotation,
+          filter,
+          brightness,
+          contrast,
+          sharpness,
+          crop: cropApplied,
+          watermark,
+          signature,
+        },
+        1750
+      );
+      onSavePage({
+        ...page,
+        filter,
+        brightness,
+        contrast,
+        sharpness,
+        crop: cropApplied,
+        watermark,
+        signature,
+        ocrText,
+        processedDataUrl: res.dataUrl,
+        width: res.width,
+        height: res.height,
+      });
+    } finally {
+      setRendering(false);
+    }
   };
 
   const tabs: { id: EditorTab; label: string; icon: React.ReactNode }[] = [
@@ -256,6 +313,28 @@ export const PageEditorModal: React.FC<Props> = ({
     { id: 'signature', label: t.tabSignature, icon: <PenTool className="w-4 h-4" /> },
     { id: 'ocr', label: t.tabOcr, icon: <FileText className="w-4 h-4" /> },
   ];
+
+  const filterList: { id: FilterPreset; label: string; desc: string }[] = [
+    { id: 'magic', label: t.filterMagic, desc: t.filterMagicDesc },
+    { id: 'faded', label: t.filterFaded, desc: t.filterFadedDesc },
+    { id: 'id-clarity', label: t.filterIdClarity, desc: t.filterIdClarityDesc },
+    { id: 'receipt', label: t.filterReceipt, desc: t.filterReceiptDesc },
+    { id: 'bw', label: t.filterBw, desc: t.filterBwDesc },
+    { id: 'original', label: t.filterOriginal, desc: t.filterOriginalDesc },
+  ];
+
+  // Grid guide points inside crop quad
+  const gTop1 = lerpPt(crop.tl, crop.tr, 1 / 3);
+  const gTop2 = lerpPt(crop.tl, crop.tr, 2 / 3);
+  const gBot1 = lerpPt(crop.bl, crop.br, 1 / 3);
+  const gBot2 = lerpPt(crop.bl, crop.br, 2 / 3);
+  const gLeft1 = lerpPt(crop.tl, crop.bl, 1 / 3);
+  const gLeft2 = lerpPt(crop.tl, crop.bl, 2 / 3);
+  const gRight1 = lerpPt(crop.tr, crop.br, 1 / 3);
+  const gRight2 = lerpPt(crop.tr, crop.br, 2 / 3);
+
+  const quadPoly = `${crop.tl.x * 100},${crop.tl.y * 100} ${crop.tr.x * 100},${crop.tr.y * 100} ${crop.br.x * 100},${crop.br.y * 100} ${crop.bl.x * 100},${crop.bl.y * 100}`;
+  const maskPath = `M 0 0 H 100 V 100 H 0 Z M ${crop.tl.x * 100} ${crop.tl.y * 100} L ${crop.bl.x * 100} ${crop.bl.y * 100} L ${crop.br.x * 100} ${crop.br.y * 100} L ${crop.tr.x * 100} ${crop.tr.y * 100} Z`;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#F8FAFC] dark:bg-[#0F172A] flex flex-col">
@@ -275,7 +354,8 @@ export const PageEditorModal: React.FC<Props> = ({
           </button>
           <button
             onClick={handleFinalSave}
-            className="px-4 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-sm font-extrabold flex items-center gap-1 cursor-pointer shadow-xs"
+            disabled={rendering}
+            className="px-4 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-extrabold flex items-center gap-1 cursor-pointer shadow-xs"
           >
             <Check className="w-4 h-4" />
             {t.applyChanges}
@@ -304,7 +384,7 @@ export const PageEditorModal: React.FC<Props> = ({
       {/* Main Split Body */}
       <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-4">
         {/* Preview Column */}
-        <div className="lg:col-span-7 flex flex-col items-center justify-center bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-4 min-h-[300px]">
+        <div className="lg:col-span-7 flex flex-col items-center justify-center bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-4 min-h-[300px] gap-3">
           {tab === 'crop' ? (
             <div
               ref={cropBoxRef}
@@ -314,7 +394,7 @@ export const PageEditorModal: React.FC<Props> = ({
               className="relative inline-block max-h-[60vh] select-none touch-none"
             >
               <img
-                src={page.originalDataUrl}
+                src={rotatedBaseUrl}
                 alt="Crop Source"
                 className="max-h-[60vh] w-auto rounded-lg block pointer-events-none"
               />
@@ -323,13 +403,24 @@ export const PageEditorModal: React.FC<Props> = ({
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
               >
+                <path d={maskPath} fill="rgba(15, 23, 42, 0.48)" fillRule="evenodd" />
                 <polygon
-                  points={`${crop.tl.x * 100},${crop.tl.y * 100} ${crop.tr.x * 100},${crop.tr.y * 100} ${crop.br.x * 100},${crop.br.y * 100} ${crop.bl.x * 100},${crop.bl.y * 100}`}
-                  fill="rgba(37, 99, 235, 0.16)"
-                  stroke="#2563EB"
+                  points={quadPoly}
+                  fill="rgba(37, 99, 235, 0.08)"
+                  stroke="#0EA5E9"
                   strokeWidth="0.9"
                 />
+                {/* 3x3 alignment grid inside document */}
+                <line x1={gTop1.x * 100} y1={gTop1.y * 100} x2={gBot1.x * 100} y2={gBot1.y * 100} stroke="rgba(255,255,255,0.55)" strokeWidth="0.35" strokeDasharray="1.5 1.5" />
+                <line x1={gTop2.x * 100} y1={gTop2.y * 100} x2={gBot2.x * 100} y2={gBot2.y * 100} stroke="rgba(255,255,255,0.55)" strokeWidth="0.35" strokeDasharray="1.5 1.5" />
+                <line x1={gLeft1.x * 100} y1={gLeft1.y * 100} x2={gRight1.x * 100} y2={gRight1.y * 100} stroke="rgba(255,255,255,0.55)" strokeWidth="0.35" strokeDasharray="1.5 1.5" />
+                <line x1={gLeft2.x * 100} y1={gLeft2.y * 100} x2={gRight2.x * 100} y2={gRight2.y * 100} stroke="rgba(255,255,255,0.55)" strokeWidth="0.35" strokeDasharray="1.5 1.5" />
               </svg>
+              {draggingCorner && (
+                <div className="absolute top-2 start-2 px-2.5 py-1 rounded-lg bg-slate-900/85 text-white text-[11px] font-mono pointer-events-none">
+                  {draggingCorner.toUpperCase()}: {Math.round(crop[draggingCorner].x * 100)}%, {Math.round(crop[draggingCorner].y * 100)}%
+                </div>
+              )}
               {(['tl', 'tr', 'br', 'bl'] as (keyof CropPoints)[]).map((corner) => (
                 <button
                   key={corner}
@@ -342,24 +433,45 @@ export const PageEditorModal: React.FC<Props> = ({
                     left: `${crop[corner].x * 100}%`,
                     top: `${crop[corner].y * 100}%`,
                   }}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#2563EB] border-2 border-white shadow-md cursor-grab active:cursor-grabbing"
+                  className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#2563EB] border-2 border-white shadow-lg flex items-center justify-center cursor-grab active:cursor-grabbing"
                   aria-label={corner}
-                />
+                >
+                  <span className="w-2 h-2 rounded-full bg-white" />
+                </button>
               ))}
             </div>
           ) : (
-            <div className="relative flex items-center justify-center">
-              <img
-                src={previewUrl}
-                alt="Processed Preview"
-                className="max-h-[62vh] w-auto rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-white shadow-sm"
-              />
-              {rendering && (
-                <span className="absolute bottom-3 px-3 py-1 rounded-full bg-[#2563EB] text-white text-xs font-bold shadow">
-                  ...
+            <>
+              <div className="w-full flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  {compareOriginal ? t.comparingOriginal : ''}
                 </span>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setCompareOriginal((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                    compareOriginal
+                      ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-500/40'
+                      : 'bg-[#F8FAFC] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:border-blue-300'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {t.compareBeforeAfter}
+                </button>
+              </div>
+              <div className="relative flex items-center justify-center">
+                <img
+                  src={compareOriginal ? rotatedBaseUrl : previewUrl}
+                  alt="Processed Preview"
+                  className="max-h-[58vh] w-auto rounded-lg border border-[#E2E8F0] dark:border-slate-700 bg-white shadow-sm"
+                />
+                {rendering && !compareOriginal && (
+                  <span className="absolute bottom-3 px-3 py-1 rounded-full bg-[#2563EB] text-white text-xs font-bold shadow">
+                    ...
+                  </span>
+                )}
+              </div>
+            </>
           )}
         </div>
 
@@ -367,10 +479,10 @@ export const PageEditorModal: React.FC<Props> = ({
         <div className="lg:col-span-5 bg-white dark:bg-[#1E293B] rounded-2xl border border-[#E2E8F0] dark:border-slate-700 shadow-sm p-4 space-y-4 overflow-y-auto">
           {tab === 'crop' && (
             <div className="space-y-4">
-              <p className="text-sm text-slate-600 dark:text-slate-300">
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {lang === 'ar'
-                  ? 'اسحب النقاط الأربع على زوايا الورقة أو اضغط التحديد التلقائي لتعديل الميلان وفرد المستند.'
-                  : 'Drag the 4 corner points onto the paper corners or click Auto-Detect to flatten perspective.'}
+                  ? 'اسحب النقاط الأربع بدقة على زوايا الورقة أو البطاقة أو الباسبور أو الفاتورة، ثم اضغط تطبيق القص لفرد المستند وقص الزوائد الخارجية.'
+                  : 'Drag the 4 corner points onto the document, card, passport, or invoice edges, then apply perspective crop to straighten and remove outer margins.'}
               </p>
               <button
                 onClick={handleAutoDetectEdges}
@@ -379,7 +491,23 @@ export const PageEditorModal: React.FC<Props> = ({
                 <Scan className="w-4 h-4" />
                 {t.autoDetectEdges}
               </button>
-              <div className="flex flex-wrap gap-2">
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={handleFullFrame}
+                  className="py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {t.fullFrameCrop}
+                </button>
+                <button
+                  onClick={handleTrim5Percent}
+                  className="py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {t.trimMargins5}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   onClick={() => setCropApplied(crop)}
                   className="flex-1 py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-extrabold text-sm cursor-pointer"
@@ -401,31 +529,39 @@ export const PageEditorModal: React.FC<Props> = ({
           )}
 
           {tab === 'filter' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div className="grid grid-cols-2 gap-2.5">
-                {(
-                  [
-                    ['magic', t.filterMagic],
-                    ['receipt', t.filterReceipt],
-                    ['bw', t.filterBw],
-                    ['original', t.filterOriginal],
-                  ] as [FilterPreset, string][]
-                ).map(([id, label]) => (
+                {filterList.map((item) => (
                   <button
-                    key={id}
-                    onClick={() => setFilter(id)}
-                    className={`p-3 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                      filter === id
+                    key={item.id}
+                    onClick={() => setFilter(item.id)}
+                    className={`p-3 rounded-xl border text-start transition-colors cursor-pointer ${
+                      filter === item.id
                         ? 'bg-blue-50 dark:bg-blue-500/20 border-[#2563EB] text-[#2563EB] dark:text-sky-300'
                         : 'bg-[#F8FAFC] dark:bg-[#0F172A] border-[#E2E8F0] dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-300'
                     }`}
                   >
-                    {label}
+                    <div className="text-xs sm:text-sm font-extrabold leading-snug">{item.label}</div>
+                    <div className="text-[11px] opacity-80 mt-0.5 leading-snug">{item.desc}</div>
                   </button>
                 ))}
               </div>
 
-              <div className="space-y-3 pt-2 border-t border-[#E2E8F0] dark:border-slate-700">
+              <div className="space-y-3 pt-3 border-t border-[#E2E8F0] dark:border-slate-700">
+                <div>
+                  <div className="flex justify-between text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    <span>{t.sharpness}</span>
+                    <span className="font-mono">{sharpness}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={sharpness}
+                    onChange={(e) => setSharpness(Number(e.target.value))}
+                    className="w-full accent-[#10B981]"
+                  />
+                </div>
                 <div>
                   <div className="flex justify-between text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                     <span>{t.brightness}</span>
@@ -454,6 +590,18 @@ export const PageEditorModal: React.FC<Props> = ({
                     className="w-full accent-[#2563EB]"
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrightness(0);
+                    setContrast(0);
+                    setSharpness(15);
+                  }}
+                  className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {t.resetAdjustments}
+                </button>
               </div>
             </div>
           )}
@@ -470,7 +618,6 @@ export const PageEditorModal: React.FC<Props> = ({
                 />
               </label>
 
-              {/* Watermark vs Official Stamp Style */}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={() => setWatermark({ ...watermark, style: 'tiled', enabled: true })}
@@ -483,7 +630,9 @@ export const PageEditorModal: React.FC<Props> = ({
                   {t.watermarkStyleTiled}
                 </button>
                 <button
-                  onClick={() => setWatermark({ ...watermark, style: 'stamp', opacity: Math.max(0.6, watermark.opacity), enabled: true })}
+                  onClick={() =>
+                    setWatermark({ ...watermark, style: 'stamp', opacity: Math.max(0.6, watermark.opacity), enabled: true })
+                  }
                   className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                     watermark.style === 'stamp'
                       ? 'bg-[#2563EB] text-white border-[#2563EB]'

@@ -28,6 +28,15 @@ export function defaultCrop(): CropPoints {
   };
 }
 
+export function fullFrameCrop(): CropPoints {
+  return {
+    tl: { x: 0.01, y: 0.01 },
+    tr: { x: 0.99, y: 0.01 },
+    br: { x: 0.99, y: 0.99 },
+    bl: { x: 0.01, y: 0.99 },
+  };
+}
+
 function quadArea(c: CropPoints): number {
   const pts = [c.tl, c.tr, c.br, c.bl];
   let sum = 0;
@@ -40,9 +49,9 @@ function quadArea(c: CropPoints): number {
 }
 
 /**
- * Fast Canvas-based Auto Document Edge Detector (<6ms on mobile).
- * Detects bright/contrasting paper sheet against darker or different-colored background,
- * returning 4 normalized corner points (tl, tr, br, bl).
+ * Fast Canvas-based Auto Document Edge Detector (<8ms on mobile).
+ * Builds a foreground mask from luminance contrast, color distance, and Sobel gradients,
+ * filters isolated noise via 3x3 neighborhood density, and extracts 4 corner points.
  */
 export function detectDocumentEdgesFromSource(
   source: HTMLCanvasElement | HTMLVideoElement | HTMLImageElement
@@ -62,7 +71,7 @@ export function detectDocumentEdgesFromSource(
 
   if (!srcW || !srcH) return defaultCrop();
 
-  const maxDim = 160;
+  const maxDim = 168;
   const scale = Math.min(maxDim / srcW, maxDim / srcH, 1);
   const w = Math.max(24, Math.round(srcW * scale));
   const h = Math.max(24, Math.round(srcH * scale));
@@ -74,7 +83,7 @@ export function detectDocumentEdgesFromSource(
   ctx.drawImage(source, 0, 0, w, h);
   const data = ctx.getImageData(0, 0, w, h).data;
 
-  // Estimate border background RGB by sampling outer 4px rim
+  // Estimate outer rim background RGB
   let bgR = 0;
   let bgG = 0;
   let bgB = 0;
@@ -95,24 +104,13 @@ export function detectDocumentEdgesFromSource(
   bgB /= bgCount || 1;
   const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
 
-  // Grayscale array for Sobel gradient
   const gray = new Float32Array(w * h);
   for (let i = 0, p = 0; i < data.length; i += 4, p++) {
     gray[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
   }
 
-  // Track extreme corners of document foreground pixels
-  let minSum = Infinity;
-  let maxSum = -Infinity;
-  let maxDiff = -Infinity;
-  let minDiff = Infinity;
-
-  let tl = { x: 0.03, y: 0.03 };
-  let tr = { x: 0.97, y: 0.03 };
-  let br = { x: 0.97, y: 0.97 };
-  let bl = { x: 0.03, y: 0.97 };
-  let fgCount = 0;
-
+  // Binary foreground mask
+  const mask = new Uint8Array(w * h);
   for (let y = 2; y < h - 2; y++) {
     for (let x = 2; x < w - 2; x++) {
       const idx = y * w + x;
@@ -122,7 +120,6 @@ export function detectDocumentEdgesFromSource(
       const db = data[i + 2] - bgB;
       const colorDist = Math.sqrt(dr * dr + dg * dg + db * db);
 
-      // Sobel edge strength
       const gx =
         -gray[idx - w - 1] +
         gray[idx - w + 1] -
@@ -139,31 +136,64 @@ export function detectDocumentEdgesFromSource(
         gray[idx + w + 1];
       const grad = Math.hypot(gx, gy);
 
-      const isBrighterPaper = gray[idx] > bgLum + 24 && gray[idx] > 115;
-      const isDistinctObject = colorDist > 42 || grad > 110;
+      const lumDiff = Math.abs(gray[idx] - bgLum);
+      const isBrighterPaper = gray[idx] > bgLum + 20 && gray[idx] > 105;
+      const isDistinctCardOrScreen = colorDist > 36 || lumDiff > 34 || grad > 95;
 
-      if (isBrighterPaper || isDistinctObject) {
-        fgCount++;
-        const nx = x / (w - 1);
-        const ny = y / (h - 1);
-        const sum = nx + ny;
-        const diff = nx - ny;
-        if (sum < minSum) {
-          minSum = sum;
-          tl = { x: nx, y: ny };
-        }
-        if (sum > maxSum) {
-          maxSum = sum;
-          br = { x: nx, y: ny };
-        }
-        if (diff > maxDiff) {
-          maxDiff = diff;
-          tr = { x: nx, y: ny };
-        }
-        if (diff < minDiff) {
-          minDiff = diff;
-          bl = { x: nx, y: ny };
-        }
+      if (isBrighterPaper || isDistinctCardOrScreen) {
+        mask[idx] = 1;
+      }
+    }
+  }
+
+  // 3x3 density filter (keep pixels with >= 4 active neighbors in 3x3 window)
+  let minSum = Infinity;
+  let maxSum = -Infinity;
+  let maxDiff = -Infinity;
+  let minDiff = Infinity;
+
+  let tl = { x: 0.03, y: 0.03 };
+  let tr = { x: 0.97, y: 0.03 };
+  let br = { x: 0.97, y: 0.97 };
+  let bl = { x: 0.03, y: 0.97 };
+  let fgCount = 0;
+
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const idx = y * w + x;
+      if (!mask[idx]) continue;
+      const neighbors =
+        mask[idx - w - 1] +
+        mask[idx - w] +
+        mask[idx - w + 1] +
+        mask[idx - 1] +
+        mask[idx] +
+        mask[idx + 1] +
+        mask[idx + w - 1] +
+        mask[idx + w] +
+        mask[idx + w + 1];
+      if (neighbors < 4) continue;
+
+      fgCount++;
+      const nx = x / (w - 1);
+      const ny = y / (h - 1);
+      const sum = nx + ny;
+      const diff = nx - ny;
+      if (sum < minSum) {
+        minSum = sum;
+        tl = { x: nx, y: ny };
+      }
+      if (sum > maxSum) {
+        maxSum = sum;
+        br = { x: nx, y: ny };
+      }
+      if (diff > maxDiff) {
+        maxDiff = diff;
+        tr = { x: nx, y: ny };
+      }
+      if (diff < minDiff) {
+        minDiff = diff;
+        bl = { x: nx, y: ny };
       }
     }
   }
@@ -172,20 +202,18 @@ export function detectDocumentEdgesFromSource(
   const candidate: CropPoints = { tl, tr, br, bl };
   const area = quadArea(candidate);
 
-  // Validate sane document bounds: avoid tiny noise or full-frame no-op
   if (
-    fgRatio < 0.08 ||
-    area < 0.16 ||
-    area > 0.96 ||
-    tr.x - tl.x < 0.25 ||
-    br.x - bl.x < 0.25 ||
-    bl.y - tl.y < 0.25 ||
-    br.y - tr.y < 0.25
+    fgRatio < 0.07 ||
+    area < 0.14 ||
+    area > 0.97 ||
+    tr.x - tl.x < 0.22 ||
+    br.x - bl.x < 0.22 ||
+    bl.y - tl.y < 0.22 ||
+    br.y - tr.y < 0.22
   ) {
     return defaultCrop();
   }
 
-  // Clamp softly inside frame
   const clamp = (v: number) => Math.min(0.99, Math.max(0.01, v));
   return {
     tl: { x: clamp(tl.x), y: clamp(tl.y) },
@@ -200,8 +228,66 @@ export async function detectDocumentEdgesFromDataUrl(dataUrl: string): Promise<C
   return detectDocumentEdgesFromSource(img);
 }
 
+type Pt = { x: number; y: number };
+
 /**
- * Smooth bilinear perspective warp from 4 normalized corner points to a flattened rectangle.
+ * Computes a 3x3 projective homography matrix H mapping dstPts -> srcPts
+ * using Gaussian elimination with partial pivoting on an 8x8 linear system.
+ */
+function computeHomography(dstPts: [Pt, Pt, Pt, Pt], srcPts: [Pt, Pt, Pt, Pt]): Float64Array | null {
+  const A: number[][] = [];
+  const B: number[] = [];
+
+  for (let i = 0; i < 4; i++) {
+    const x = dstPts[i].x;
+    const y = dstPts[i].y;
+    const u = srcPts[i].x;
+    const v = srcPts[i].y;
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+    B.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+    B.push(v);
+  }
+
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let maxVal = Math.abs(A[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      const val = Math.abs(A[r][col]);
+      if (val > maxVal) {
+        maxVal = val;
+        pivotRow = r;
+      }
+    }
+    if (maxVal < 1e-10) return null;
+
+    if (pivotRow !== col) {
+      [A[col], A[pivotRow]] = [A[pivotRow], A[col]];
+      [B[col], B[pivotRow]] = [B[pivotRow], B[col]];
+    }
+
+    const diag = A[col][col];
+    for (let j = col; j < n; j++) A[col][j] /= diag;
+    B[col] /= diag;
+
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = A[r][col];
+      if (factor === 0) continue;
+      for (let j = col; j < n; j++) {
+        A[r][j] -= factor * A[col][j];
+      }
+      B[r] -= factor * B[col];
+    }
+  }
+
+  return new Float64Array([B[0], B[1], B[2], B[3], B[4], B[5], B[6], B[7], 1]);
+}
+
+/**
+ * True projective perspective warp from 4 normalized corner points to a clean, straight rectangle.
+ * Falls back cleanly to bilinear quad interpolation if the quad is degenerate.
  */
 function warpPerspective(source: HTMLCanvasElement, crop: CropPoints): HTMLCanvasElement {
   const sw = source.width;
@@ -219,7 +305,7 @@ function warpPerspective(source: HTMLCanvasElement, crop: CropPoints): HTMLCanva
   let dw = Math.max(120, Math.round(Math.max(topW, botW)));
   let dh = Math.max(120, Math.round(Math.max(leftH, rightH)));
 
-  const maxDim = 1600;
+  const maxDim = 1650;
   if (dw > maxDim || dh > maxDim) {
     const ratio = Math.min(maxDim / dw, maxDim / dh);
     dw = Math.round(dw * ratio);
@@ -236,6 +322,15 @@ function warpPerspective(source: HTMLCanvasElement, crop: CropPoints): HTMLCanva
   const outImg = octx.createImageData(dw, dh);
   const dst = outImg.data;
 
+  const dstPts: [Pt, Pt, Pt, Pt] = [
+    { x: 0, y: 0 },
+    { x: dw - 1, y: 0 },
+    { x: dw - 1, y: dh - 1 },
+    { x: 0, y: dh - 1 },
+  ];
+  const srcPts: [Pt, Pt, Pt, Pt] = [tl, tr, br, bl];
+  const H = computeHomography(dstPts, srcPts);
+
   for (let y = 0; y < dh; y++) {
     const v = y / (dh - 1 || 1);
     const lx = tl.x + (bl.x - tl.x) * v;
@@ -244,9 +339,27 @@ function warpPerspective(source: HTMLCanvasElement, crop: CropPoints): HTMLCanva
     const ry = tr.y + (br.y - tr.y) * v;
 
     for (let x = 0; x < dw; x++) {
-      const u = x / (dw - 1 || 1);
-      const fx = Math.min(sw - 1.001, Math.max(0, lx + (rx - lx) * u));
-      const fy = Math.min(sh - 1.001, Math.max(0, ly + (ry - ly) * u));
+      let rawX: number;
+      let rawY: number;
+
+      if (H) {
+        const denom = H[6] * x + H[7] * y + H[8];
+        if (Math.abs(denom) > 1e-6) {
+          rawX = (H[0] * x + H[1] * y + H[2]) / denom;
+          rawY = (H[3] * x + H[4] * y + H[5]) / denom;
+        } else {
+          const u = x / (dw - 1 || 1);
+          rawX = lx + (rx - lx) * u;
+          rawY = ly + (ry - ly) * u;
+        }
+      } else {
+        const u = x / (dw - 1 || 1);
+        rawX = lx + (rx - lx) * u;
+        rawY = ly + (ry - ly) * u;
+      }
+
+      const fx = Math.min(sw - 1.001, Math.max(0, rawX));
+      const fy = Math.min(sh - 1.001, Math.max(0, rawY));
 
       const x0 = fx | 0;
       const y0 = fy | 0;
@@ -282,7 +395,6 @@ function warpPerspective(source: HTMLCanvasElement, crop: CropPoints): HTMLCanva
 function buildIlluminationMap(canvas: HTMLCanvasElement): Uint8ClampedArray {
   const w = canvas.width;
   const h = canvas.height;
-  // Downscale heavily (~1/20) to capture smooth background lighting without text details
   const sw = Math.max(12, Math.round(w / 22));
   const sh = Math.max(12, Math.round(h / 22));
 
@@ -294,7 +406,6 @@ function buildIlluminationMap(canvas: HTMLCanvasElement): Uint8ClampedArray {
   sctx.imageSmoothingQuality = 'high';
   sctx.drawImage(canvas, 0, 0, sw, sh);
 
-  // Upscale smoothly back to full resolution
   const bg = document.createElement('canvas');
   bg.width = w;
   bg.height = h;
@@ -307,9 +418,10 @@ function buildIlluminationMap(canvas: HTMLCanvasElement): Uint8ClampedArray {
 }
 
 /**
- * Fast 3x3 unsharp-mask text sharpening kernel for razor-sharp receipts and scanned documents.
+ * Fast 3x3 unsharp-mask text sharpening kernel for razor-sharp receipts, IDs, and documents.
  */
 function applyUnsharpMask(d: Uint8ClampedArray, w: number, h: number, amount: number): void {
+  if (amount <= 0.02) return;
   const copy = new Uint8ClampedArray(d);
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
@@ -331,13 +443,58 @@ function applyUnsharpMask(d: Uint8ClampedArray, w: number, h: number, amount: nu
   }
 }
 
+function estimatePercentileBounds(
+  d: Uint8ClampedArray,
+  bgData: Uint8ClampedArray | null
+): { p2: number; p96: number; meanLum: number } {
+  const hist = new Uint32Array(256);
+  let totalSamples = 0;
+  let lumSum = 0;
+  const step = 4 * 4; // sample every 4th pixel for speed
+
+  for (let i = 0; i < d.length; i += step) {
+    let lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    lumSum += lum;
+    if (bgData) {
+      const bgLum = Math.max(50, 0.299 * bgData[i] + 0.587 * bgData[i + 1] + 0.114 * bgData[i + 2]);
+      lum = Math.min(255, (lum / bgLum) * 238);
+    }
+    const bin = lum < 0 ? 0 : lum > 255 ? 255 : lum | 0;
+    hist[bin]++;
+    totalSamples++;
+  }
+
+  const meanLum = lumSum / (totalSamples || 1);
+  const lowTarget = totalSamples * 0.02;
+  const highTarget = totalSamples * 0.96;
+  let acc = 0;
+  let p2 = 20;
+  let p96 = 235;
+  let foundLow = false;
+
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (!foundLow && acc >= lowTarget) {
+      p2 = v;
+      foundLow = true;
+    }
+    if (acc >= highTarget) {
+      p96 = Math.max(p2 + 30, v);
+      break;
+    }
+  }
+  return { p2, p96, meanLum };
+}
+
 function applyPixelFilter(
   canvas: HTMLCanvasElement,
   filter: FilterPreset,
   brightness: number,
-  contrast: number
+  contrast: number,
+  sharpness = 0
 ): void {
-  if (filter === 'original' && brightness === 0 && contrast === 0) return;
+  const extraSharp = Math.max(0, Math.min(100, sharpness)) / 100;
+  if (filter === 'original' && brightness === 0 && contrast === 0 && extraSharp === 0) return;
 
   const w = canvas.width;
   const h = canvas.height;
@@ -345,9 +502,19 @@ function applyPixelFilter(
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
-  // Build local illumination map for shadow removal on magic / receipt / bw / high-contrast
   const needsShadowRemoval = filter !== 'original';
   const bgData = needsShadowRemoval ? buildIlluminationMap(canvas) : null;
+
+  let fadedP2 = 20;
+  let fadedSpan = 215;
+  let fadedGamma = 1.0;
+
+  if (filter === 'faded') {
+    const stats = estimatePercentileBounds(d, bgData);
+    fadedP2 = stats.p2;
+    fadedSpan = Math.max(32, stats.p96 - stats.p2);
+    fadedGamma = stats.meanLum < 140 ? 0.72 : 0.88;
+  }
 
   const bOffset = brightness * 2.2;
   const cFactor = (259 * (contrast * 2.55 + 255)) / (255 * (259 - contrast * 2.55));
@@ -357,54 +524,84 @@ function applyPixelFilter(
     let g = d[i + 1];
     let b = d[i + 2];
 
-    if (bgData && (filter === 'magic' || filter === 'receipt' || filter === 'high-contrast' || filter === 'bw')) {
-      const bgR = Math.max(55, bgData[i]);
-      const bgG = Math.max(55, bgData[i + 1]);
-      const bgB = Math.max(55, bgData[i + 2]);
-      const bgLum = Math.max(55, 0.299 * bgR + 0.587 * bgG + 0.114 * bgB);
+    if (bgData && filter !== 'original') {
+      const bgR = Math.max(52, bgData[i]);
+      const bgG = Math.max(52, bgData[i + 1]);
+      const bgB = Math.max(52, bgData[i + 2]);
+      const bgLum = Math.max(52, 0.299 * bgR + 0.587 * bgG + 0.114 * bgB);
 
       if (filter === 'magic') {
-        // Shadow removal + auto white paper + preserve vibrant colored inks & stamps
         const nr = Math.min(255, (r / bgR) * 246);
         const ng = Math.min(255, (g / bgG) * 246);
         const nb = Math.min(255, (b / bgB) * 246);
-        // Blend slightly with original for natural color fidelity
         r = nr * 0.78 + r * 0.22;
         g = ng * 0.78 + g * 0.22;
         b = nb * 0.78 + b * 0.22;
 
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         if (lum > 188) {
-          // Whiten paper background smoothly
           const lift = Math.min(1, (lum - 188) / 42);
           r = r + (255 - r) * lift * 0.92;
           g = g + (255 - g) * lift * 0.92;
           b = b + (255 - b) * lift * 0.95;
         } else {
-          // Deepen text & ink contrast
           r = (r - 128) * 1.24 + 118;
           g = (g - 128) * 1.24 + 118;
           b = (b - 128) * 1.24 + 120;
         }
+      } else if (filter === 'faded') {
+        // Faded text & dim-lighting booster:
+        // Local shadow normalization + percentile stretch + adaptive gamma lift for weak ink
+        const nr = Math.min(255, (r / bgR) * 242);
+        const ng = Math.min(255, (g / bgG) * 242);
+        const nb = Math.min(255, (b / bgB) * 242);
+
+        const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+        const stretched = Math.min(1, Math.max(0, (lum - fadedP2) / fadedSpan));
+        const lifted = Math.pow(stretched, fadedGamma) * 245 + 10;
+
+        // Steep S-curve to pull faded ink dark while keeping paper clean white
+        let targetLum = lifted;
+        if (lifted > 195) {
+          targetLum = lifted + (255 - lifted) * 0.85;
+        } else if (lifted < 145) {
+          targetLum = Math.max(10, lifted * 0.78);
+        }
+
+        const ratio = lum > 8 ? targetLum / lum : 1;
+        // Blend partial color fidelity for stamps/highlights while keeping text razor crisp
+        r = nr * ratio * 0.65 + targetLum * 0.35;
+        g = ng * ratio * 0.65 + targetLum * 0.35;
+        b = nb * ratio * 0.65 + targetLum * 0.35;
+      } else if (filter === 'id-clarity') {
+        // ID & Passport Clarity:
+        // Gentle illumination balancing (blend 0.42) preserving natural face/photo tones + glare taming
+        const nr = Math.min(255, (r / bgR) * 238);
+        const ng = Math.min(255, (g / bgG) * 238);
+        const nb = Math.min(255, (b / bgB) * 238);
+        r = nr * 0.42 + r * 0.58;
+        g = ng * 0.42 + g * 0.58;
+        b = nb * 0.42 + b * 0.58;
+
+        // Mild local contrast boost + glare compression on overbright plastic spots
+        r = (r - 128) * 1.14 + 129;
+        g = (g - 128) * 1.14 + 129;
+        b = (b - 128) * 1.14 + 129;
       } else if (filter === 'receipt' || filter === 'high-contrast') {
-        // Ultra-Clear Receipt & Faded Text Clarifier:
-        // Aggressive local shadow normalization + steep adaptive curve -> laser-printed look
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const norm = (lum / bgLum) * 245;
         let v: number;
         if (norm > 202) {
-          v = 255; // pure crisp white paper
+          v = 255;
         } else if (norm < 128) {
-          v = Math.max(8, (norm / 128) * 32); // deep laser black ink
+          v = Math.max(8, (norm / 128) * 32);
         } else {
-          // Steep anti-aliased S-curve for faded thermal ink
           const t = (norm - 128) / 74;
           const s = t * t * (3 - 2 * t);
           v = 32 + s * 223;
         }
         r = g = b = v;
       } else if (filter === 'bw') {
-        // Official Crisp B&W with shadow removal
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const norm = (lum / bgLum) * 244;
         let v: number;
@@ -415,7 +612,6 @@ function applyPixelFilter(
       }
     }
 
-    // Apply user brightness & contrast sliders
     if (brightness !== 0 || contrast !== 0) {
       r = cFactor * (r + bOffset - 128) + 128;
       g = cFactor * (g + bOffset - 128) + 128;
@@ -427,11 +623,15 @@ function applyPixelFilter(
     d[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
   }
 
-  // Apply text sharpening for magic, receipt, and bw presets
-  if (filter === 'receipt' || filter === 'high-contrast') {
-    applyUnsharpMask(d, w, h, 1.35);
-  } else if (filter === 'magic' || filter === 'bw') {
-    applyUnsharpMask(d, w, h, 0.75);
+  let baseSharp = 0;
+  if (filter === 'faded') baseSharp = 1.45;
+  else if (filter === 'receipt' || filter === 'high-contrast') baseSharp = 1.35;
+  else if (filter === 'id-clarity') baseSharp = 0.95;
+  else if (filter === 'magic' || filter === 'bw') baseSharp = 0.75;
+
+  const totalSharp = baseSharp + extraSharp * 1.15;
+  if (totalSharp > 0) {
+    applyUnsharpMask(d, w, h, totalSharp);
   }
 
   ctx.putImageData(imgData, 0, 0);
@@ -452,7 +652,6 @@ function drawWatermark(canvas: HTMLCanvasElement, wm?: WatermarkConfig): void {
   ctx.textBaseline = 'middle';
 
   if (wm.style === 'stamp') {
-    // Bold official double-bordered stamp near bottom-center/right
     const textW = ctx.measureText(wm.text).width;
     const padX = scaledFont * 0.85;
     const padY = scaledFont * 0.55;
@@ -460,7 +659,7 @@ function drawWatermark(canvas: HTMLCanvasElement, wm?: WatermarkConfig): void {
     const boxH = scaledFont + padY * 2;
 
     ctx.translate(canvas.width * 0.5, canvas.height * 0.78);
-    ctx.rotate(((-14) * Math.PI) / 180);
+    ctx.rotate((-14 * Math.PI) / 180);
 
     ctx.lineWidth = Math.max(4, scaledFont * 0.12);
     ctx.strokeRect(-boxW / 2, -boxH / 2, boxW, boxH);
@@ -500,12 +699,48 @@ async function drawPlacedSignature(canvas: HTMLCanvasElement, sig?: PlacedSignat
   }
 }
 
+export async function renderRotatedBaseDataUrl(
+  originalDataUrl: string,
+  rotation: number,
+  maxSide = 1200
+): Promise<string> {
+  const img = await loadImage(originalDataUrl);
+  let w = img.naturalWidth || img.width;
+  let h = img.naturalHeight || img.height;
+  if (w > maxSide || h > maxSide) {
+    const s = Math.min(maxSide / w, maxSide / h);
+    w = Math.round(w * s);
+    h = Math.round(h * s);
+  }
+  const rot = ((rotation % 360) + 360) % 360;
+  if (rot === 0 && (img.naturalWidth || img.width) <= maxSide && (img.naturalHeight || img.height) <= maxSide) {
+    return originalDataUrl;
+  }
+
+  const swap = rot === 90 || rot === 270;
+  const canvas = document.createElement('canvas');
+  canvas.width = swap ? h : w;
+  canvas.height = swap ? w : h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  ctx.restore();
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
 export async function renderProcessedPage(
-  page: Pick<ScannedPage, 'originalDataUrl' | 'rotation' | 'filter' | 'brightness' | 'contrast' | 'crop' | 'watermark' | 'signature'>
+  page: Pick<
+    ScannedPage,
+    'originalDataUrl' | 'rotation' | 'filter' | 'brightness' | 'contrast' | 'sharpness' | 'crop' | 'watermark' | 'signature'
+  >,
+  maxSide = 1750
 ): Promise<{ dataUrl: string; width: number; height: number }> {
   const img = await loadImage(page.originalDataUrl);
 
-  const maxSide = 1750;
   let w = img.naturalWidth || img.width;
   let h = img.naturalHeight || img.height;
   if (w > maxSide || h > maxSide) {
@@ -533,7 +768,7 @@ export async function renderProcessedPage(
     canvas = warpPerspective(canvas, page.crop);
   }
 
-  applyPixelFilter(canvas, page.filter, page.brightness, page.contrast);
+  applyPixelFilter(canvas, page.filter, page.brightness, page.contrast, page.sharpness ?? 0);
   drawWatermark(canvas, page.watermark);
   await drawPlacedSignature(canvas, page.signature);
 
@@ -545,15 +780,67 @@ export async function renderProcessedPage(
 }
 
 /**
+ * Splits a two-page open-book capture into 2 ordered pages (right-first for RTL Arabic books, left-first for LTR).
+ */
+export async function splitPageIntoTwo(
+  page: ScannedPage,
+  isRtlBook: boolean
+): Promise<[ScannedPage, ScannedPage]> {
+  const img = await loadImage(page.processedDataUrl);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  const halfW = Math.max(60, Math.floor(w / 2));
+
+  const extractHalf = async (sx: number, sw: number, suffix: string): Promise<ScannedPage> => {
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, sw, h);
+    ctx.drawImage(img, sx, 0, sw, h, 0, 0, sw, h);
+    const halfOriginal = c.toDataURL('image/jpeg', 0.92);
+    const detected = await detectDocumentEdgesFromDataUrl(halfOriginal);
+    const rendered = await renderProcessedPage({
+      originalDataUrl: halfOriginal,
+      rotation: 0,
+      filter: page.filter,
+      brightness: page.brightness,
+      contrast: page.contrast,
+      sharpness: page.sharpness,
+      crop: detected,
+    });
+    return {
+      id: `${page.id}-${suffix}-${Math.random().toString(36).slice(2, 6)}`,
+      originalDataUrl: halfOriginal,
+      processedDataUrl: rendered.dataUrl,
+      rotation: 0,
+      filter: page.filter,
+      brightness: page.brightness,
+      contrast: page.contrast,
+      sharpness: page.sharpness,
+      crop: detected,
+      width: rendered.width,
+      height: rendered.height,
+    };
+  };
+
+  const leftPage = await extractHalf(0, halfW, 'L');
+  const rightPage = await extractHalf(halfW, w - halfW, 'R');
+  return isRtlBook ? [rightPage, leftPage] : [leftPage, rightPage];
+}
+
+/**
  * Merges Front & Back of an ID Card or 2 Passport pages onto a crisp A4 sheet (1240 x 1754),
- * optionally clarifying each side with the Pro Auto-Scan filter engine first.
+ * clarifying each side with the selected filter engine while preserving facial/document legibility.
  */
 export async function mergeIdCardToA4(
   frontDataUrl: string,
   backDataUrl: string | null,
   mode: 'id' | 'passport',
   watermarkText?: string,
-  filter: FilterPreset = 'magic'
+  filter: FilterPreset = 'id-clarity',
+  alreadyProcessed = false
 ): Promise<{ dataUrl: string; width: number; height: number }> {
   const A4_W = 1240;
   const A4_H = 1754;
@@ -575,7 +862,7 @@ export async function mergeIdCardToA4(
   );
 
   const clarifySide = async (url: string): Promise<string> => {
-    if (filter === 'original') return url;
+    if (alreadyProcessed || filter === 'original') return url;
     const processed = await renderProcessedPage({
       originalDataUrl: url,
       rotation: 0,

@@ -3,9 +3,12 @@ export type ThemeMode = 'light' | 'dark';
 
 export type NavTab = 'vault' | 'scanner' | 'id-mode' | 'cv' | 'settings';
 
-export type VaultFolder = 'all' | 'ids' | 'invoices' | 'contracts' | 'cvs';
+export type VaultFolder = 'all' | 'ids' | 'invoices' | 'books' | 'contracts' | 'cvs';
 
-export type FilterPreset = 'magic' | 'receipt' | 'bw' | 'original' | 'high-contrast';
+export type FilterPreset = 'magic' | 'faded' | 'id-clarity' | 'receipt' | 'bw' | 'original' | 'high-contrast';
+
+export type CameraFacingMode = 'environment' | 'user';
+export type ScanMode = 'document' | 'book' | 'invoice';
 
 export interface CropPoints {
   tl: { x: number; y: number }; // normalized 0..1
@@ -40,6 +43,8 @@ export interface ScannedPage {
   filter: FilterPreset;
   brightness: number; // -50..50
   contrast: number; // -50..50
+  sharpness?: number; // 0..100
+  excludedFromPdf?: boolean;
   crop?: CropPoints;
   watermark?: WatermarkConfig;
   signature?: PlacedSignature;
@@ -66,6 +71,16 @@ export interface SavedSignature {
 
 export type PdfPageSize = 'a4' | 'letter' | 'auto';
 export type CompressionLevel = 'high' | 'medium' | 'small';
+export type PdfMarginPreset = 'none' | 'narrow' | 'standard' | 'book';
+
+export interface PdfExportOptions {
+  pageSize: PdfPageSize;
+  compression: CompressionLevel;
+  marginPreset: PdfMarginPreset;
+  showPageNumbers: boolean;
+  autoOrientation: boolean;
+  cleanBorder: boolean;
+}
 
 export type CvLangMode = 'ar' | 'en' | 'bilingual';
 export type CvTemplateId = 'executive' | 'modern' | 'creative' | 'academic' | 'classic';

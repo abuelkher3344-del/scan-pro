@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, Check, Copy, ExternalLink, Image as ImageIcon, QrCode, X } from 'lucide-react';
-import { Lang } from '../types';
+import { Camera, Check, Copy, ExternalLink, Image as ImageIcon, QrCode, RefreshCw, Upload, X } from 'lucide-react';
+import { CameraFacingMode, Lang } from '../types';
 import { getT } from '../i18n';
+import { getCameraErrorMessage, openCameraStream, stopMediaStream } from '../utils/cameraHelper';
 import { fileToDataUrl, loadImage } from '../utils/imageEngine';
 
 interface Props {
@@ -15,7 +16,6 @@ type NativeBarcodeDetector = {
 };
 
 async function decodeCanvas(canvas: HTMLCanvasElement): Promise<string | null> {
-  // 1. Try native BarcodeDetector first (supports QR + EAN-13 + Code128 + UPC + PDF417)
   const win = window as unknown as {
     BarcodeDetector?: new (opts?: { formats: string[] }) => NativeBarcodeDetector;
   };
@@ -33,7 +33,6 @@ async function decodeCanvas(canvas: HTMLCanvasElement): Promise<string | null> {
     }
   }
 
-  // 2. Universal 100% offline jsQR fallback
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -48,9 +47,12 @@ function isUrl(text: string): boolean {
 export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
   const t = getT(lang);
   const [cameraOn, setCameraOn] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<CameraFacingMode>('environment');
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(true);
   const [result, setResult] = useState<string>('');
   const [history, setHistory] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState('');
+  const [isCameraErr, setIsCameraErr] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -63,10 +65,8 @@ export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop());
-      streamRef.current = null;
-    }
+    stopMediaStream(streamRef.current);
+    streamRef.current = null;
     setCameraOn(false);
   };
 
@@ -77,48 +77,62 @@ export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
   const recordResult = (val: string) => {
     setResult(val);
     setStatusMsg('');
+    setIsCameraErr(false);
     setHistory((prev) => [val, ...prev.filter((x) => x !== val)].slice(0, 6));
   };
 
-  const startCamera = async () => {
+  const startCamera = async (facingOverride?: CameraFacingMode) => {
+    const targetFacing = facingOverride || cameraFacing;
     setStatusMsg('');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setCameraOn(true);
+    setIsCameraErr(false);
+    stopCamera();
 
-      setTimeout(() => {
-        const video = videoRef.current;
-        if (!video) return;
-        video.srcObject = stream;
-        video.play().catch(() => {});
+    const res = await openCameraStream(targetFacing);
+    if (!res.stream) {
+      setIsCameraErr(true);
+      setStatusMsg(getCameraErrorMessage(res.errorCode || 'unknown', lang));
+      return;
+    }
 
-        const canvas = document.createElement('canvas');
-        let lastScan = 0;
+    streamRef.current = res.stream;
+    setCameraFacing(res.actualFacing);
+    setHasMultipleCameras(res.hasMultipleCameras);
+    setCameraOn(true);
 
-        const tick = async (ts: number) => {
-          if (!streamRef.current) return;
-          if (ts - lastScan > 250 && video.videoWidth > 0 && video.readyState >= 2) {
-            lastScan = ts;
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            canvas.getContext('2d')!.drawImage(video, 0, 0);
-            const decoded = await decodeCanvas(canvas);
-            if (decoded) {
-              recordResult(decoded);
-              stopCamera();
-              return;
-            }
+    setTimeout(() => {
+      const video = videoRef.current;
+      if (!video || !streamRef.current) return;
+      video.srcObject = streamRef.current;
+      video.play().catch(() => {});
+
+      const canvas = document.createElement('canvas');
+      let lastScan = 0;
+
+      const tick = async (ts: number) => {
+        if (!streamRef.current) return;
+        if (ts - lastScan > 250 && video.videoWidth > 0 && video.readyState >= 2) {
+          lastScan = ts;
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          canvas.getContext('2d')!.drawImage(video, 0, 0);
+          const decoded = await decodeCanvas(canvas);
+          if (decoded) {
+            recordResult(decoded);
+            stopCamera();
+            return;
           }
-          rafRef.current = requestAnimationFrame(tick);
-        };
+        }
         rafRef.current = requestAnimationFrame(tick);
-      }, 80);
-    } catch {
-      setStatusMsg(t.cameraError);
+      };
+      rafRef.current = requestAnimationFrame(tick);
+    }, 80);
+  };
+
+  const handleToggleFacing = async () => {
+    const nextFacing: CameraFacingMode = cameraFacing === 'environment' ? 'user' : 'environment';
+    setCameraFacing(nextFacing);
+    if (cameraOn) {
+      await startCamera(nextFacing);
     }
   };
 
@@ -126,6 +140,7 @@ export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setStatusMsg('');
+    setIsCameraErr(false);
     try {
       const url = await fileToDataUrl(file);
       const img = await loadImage(url);
@@ -192,7 +207,7 @@ export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
         <div className="p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-2 gap-2.5">
             <button
-              onClick={cameraOn ? stopCamera : startCamera}
+              onClick={() => (cameraOn ? stopCamera() : startCamera())}
               className="py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-xs"
             >
               <Camera className="w-4 h-4" />
@@ -210,17 +225,42 @@ export const QrScannerModal: React.FC<Props> = ({ lang, onClose }) => {
 
           {cameraOn && (
             <div className="relative rounded-2xl overflow-hidden bg-black border-2 border-[#2563EB]">
-              <video ref={videoRef} playsInline muted className="w-full max-h-64 object-cover" />
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                className={`w-full max-h-64 object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
+              />
               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                 <div className="w-44 h-44 border-2 border-[#10B981] rounded-2xl shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
               </div>
+              {hasMultipleCameras && (
+                <button
+                  type="button"
+                  onClick={handleToggleFacing}
+                  className="absolute top-2.5 end-2.5 px-3 py-1.5 rounded-full bg-slate-900/85 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
+                  {cameraFacing === 'environment' ? t.frontCamera : t.rearCamera}
+                </button>
+              )}
               <div className="p-2 bg-slate-900 text-center text-xs font-bold text-sky-300">{t.qrScanning}</div>
             </div>
           )}
 
           {statusMsg && (
-            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold">
-              {statusMsg}
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>{statusMsg}</span>
+              {isCameraErr && (
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="px-3 py-1.5 rounded-lg bg-[#2563EB] text-white font-bold text-xs flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {t.qrUploadImage}
+                </button>
+              )}
             </div>
           )}
 
